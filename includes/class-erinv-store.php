@@ -124,11 +124,6 @@ class ERINV_Store {
 		update_option( self::SERVER, array( 'since' => time(), 'dropped' => 0, 'hosts' => array() ), false );
 	}
 
-	/** Forget browser scans. */
-	public static function clear_browser() {
-		delete_option( self::BROWSER );
-	}
-
 	/** The plugin, must-use plugin or theme that started a request, from the call stack. File paths are not stored.
 	 * @return string Component key such as "plugin:woocommerce", or "core".
 	 */
@@ -344,7 +339,7 @@ class ERINV_Store {
 								return $names[ $key ];
 							}
 							/* translators: %s: file name of a must-use plugin. */
-							return 0 === strpos( $key, 'mu-plugin:' ) ? sprintf( __( 'Must-use plugin: %s', 'external-request-inventory' ), substr( $key, 10 ) ) : $key;
+							return 0 === strpos( $key, 'mu-plugin:' ) ? sprintf( __( 'Must-use plugin: %s', 'lw-external-request-inventory' ), substr( $key, 10 ) ) : $key;
 						},
 						$entry['sources']
 					),
@@ -464,18 +459,18 @@ class ERINV_Store {
 	 * @return array Key => name.
 	 */
 	private static function component_names() {
-		$names = array( 'core' => __( 'WordPress core or code outside plugins and themes', 'external-request-inventory' ) );
+		$names = array( 'core' => __( 'WordPress core or code outside plugins and themes', 'lw-external-request-inventory' ) );
 		if ( ! function_exists( 'get_plugins' ) ) {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 		foreach ( get_plugins() as $file => $data ) {
 			$slug = false === strpos( $file, '/' ) ? basename( $file, '.php' ) : strtok( $file, '/' );
 			/* translators: %s: plugin name. */
-			$names[ 'plugin:' . $slug ] = sprintf( __( 'Plugin: %s', 'external-request-inventory' ), $data['Name'] );
+			$names[ 'plugin:' . $slug ] = sprintf( __( 'Plugin: %s', 'lw-external-request-inventory' ), $data['Name'] );
 		}
 		foreach ( wp_get_themes() as $slug => $theme ) {
 			/* translators: %s: theme name. */
-			$names[ 'theme:' . $slug ] = sprintf( __( 'Theme: %s', 'external-request-inventory' ), $theme->get( 'Name' ) );
+			$names[ 'theme:' . $slug ] = sprintf( __( 'Theme: %s', 'lw-external-request-inventory' ), $theme->get( 'Name' ) );
 		}
 		return $names;
 	}

@@ -1,4 +1,4 @@
-/* External Request Inventory: scan of this site's public pages and the host report. All values are inserted as text. */
+/* LW External Request Inventory: scan of this site's public pages and the host report. All values are inserted as text. */
 (function () {
     'use strict';
     const scanButton = document.getElementById('erinv-scan');
