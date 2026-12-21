@@ -26,36 +26,88 @@ class ERINV_Store {
 	/** Components and pages kept per host. */
 	const MAX_ITEMS = 5;
 
-	/** Resource types the browser scan may report. */
-	const TYPES = array( 'script', 'style', 'font', 'image', 'media', 'iframe', 'embed', 'form', 'preconnect', 'prefetch', 'inline-script', 'inline-style', 'css' );
+	/** Resource types the browser scan may report. "deferred": the address sits in a data attribute or a script of
+	 * type text/plain, as lazy loaders and consent tools leave it until a script loads it.
+	 */
+	const TYPES = array( 'script', 'style', 'font', 'image', 'media', 'iframe', 'embed', 'form', 'preconnect', 'prefetch', 'inline-script', 'inline-style', 'css', 'deferred' );
 
 	/** Hosts seen during this request, written once at shutdown.
 	 * @var array
 	 */
 	private static $pending = array();
 
+	/** Stored settings with defaults: recording state and the hosts marked as reviewed.
+	 * @return array
+	 */
+	private static function settings() {
+		$settings = get_option( self::SETTINGS, array() );
+		$settings = is_array( $settings ) ? $settings : array();
+		return array(
+			'record'   => ! isset( $settings['record'] ) || (bool) $settings['record'],
+			'reviewed' => isset( $settings['reviewed'] ) && is_array( $settings['reviewed'] ) ? $settings['reviewed'] : array(),
+		);
+	}
+
 	/** Whether server-side recording is on. It is on after activation.
 	 * @return bool
 	 */
 	public static function recording() {
-		$settings = get_option( self::SETTINGS, array() );
-		return ! is_array( $settings ) || ! isset( $settings['record'] ) || (bool) $settings['record'];
+		return self::settings()['record'];
 	}
 
-	/** Switch server-side recording.
+	/** Switch server-side recording. Other settings are kept.
 	 * @param bool $on New state.
 	 */
 	public static function set_recording( $on ) {
-		update_option( self::SETTINGS, array( 'record' => (bool) $on ), false );
+		$settings           = self::settings();
+		$settings['record'] = (bool) $on;
+		update_option( self::SETTINGS, $settings, false );
+	}
+
+	/** Hosts the administrator marked as reviewed, with the time of marking.
+	 * @return array Host => timestamp.
+	 */
+	public static function reviewed() {
+		return self::settings()['reviewed'];
+	}
+
+	/** Mark a host as reviewed, or remove the mark. Only valid host names are stored.
+	 * @param string $host Host name.
+	 * @param bool   $on   Mark or unmark.
+	 * @return bool Whether the host was valid.
+	 */
+	public static function set_reviewed( $host, $on ) {
+		$host = self::clean_host( $host );
+		if ( '' === $host ) {
+			return false;
+		}
+		$settings = self::settings();
+		if ( $on ) {
+			$settings['reviewed'][ $host ] = time();
+			if ( count( $settings['reviewed'] ) > self::MAX_HOSTS * 2 ) {
+				asort( $settings['reviewed'] );
+				$settings['reviewed'] = array_slice( $settings['reviewed'], -self::MAX_HOSTS * 2, null, true );
+			}
+		} else {
+			unset( $settings['reviewed'][ $host ] );
+		}
+		update_option( self::SETTINGS, $settings, false );
+		return true;
 	}
 
 	/** Note an outgoing HTTP API request. Hooked to pre_http_request; never changes the request.
+	 * A request that another filter has already answered (for example from a cache) does not leave the site and is
+	 * not counted.
+	 *
 	 * @param false|array|WP_Error $preempt Short-circuit value of other filters.
 	 * @param array                $args    Request arguments.
 	 * @param string               $url     Request URL.
 	 * @return false|array|WP_Error Unchanged.
 	 */
 	public static function observe( $preempt, $args, $url ) {
+		if ( false !== $preempt ) {
+			return $preempt;
+		}
 		$host = self::host( (string) $url );
 		if ( '' === $host || self::is_own( $host ) ) {
 			return $preempt;
@@ -71,8 +123,8 @@ class ERINV_Store {
 			);
 		}
 		++self::$pending[ $host ]['count'];
-		self::$pending[ $host ]['sources'][ self::component() ]  = true;
-		self::$pending[ $host ]['contexts'][ self::context() ]   = true;
+		self::$pending[ $host ]['sources'][ self::component() ] = true;
+		self::$pending[ $host ]['contexts'][ self::context() ]  = true;
 		return $preempt;
 	}
 
@@ -121,7 +173,15 @@ class ERINV_Store {
 
 	/** Start a new server log. */
 	public static function clear_server() {
-		update_option( self::SERVER, array( 'since' => time(), 'dropped' => 0, 'hosts' => array() ), false );
+		update_option(
+			self::SERVER,
+			array(
+				'since'   => time(),
+				'dropped' => 0,
+				'hosts'   => array(),
+			),
+			false
+		);
 	}
 
 	/** The plugin, must-use plugin or theme that started a request, from the call stack. File paths are not stored.
@@ -302,24 +362,26 @@ class ERINV_Store {
 	 * @return array
 	 */
 	public static function report() {
-		$server  = self::server_log();
-		$browser = get_option( self::BROWSER, array() );
-		$browser = is_array( $browser ) ? $browser : array();
-		$b_hosts = isset( $browser['hosts'] ) && is_array( $browser['hosts'] ) ? $browser['hosts'] : array();
-		$known   = isset( $browser['known'] ) && is_array( $browser['known'] ) ? $browser['known'] : array();
-		$new     = isset( $browser['new'] ) && is_array( $browser['new'] ) ? $browser['new'] : array();
-		$policy  = self::policy_text();
-		$names   = self::component_names();
-		$rows    = array();
+		$server   = self::server_log();
+		$browser  = get_option( self::BROWSER, array() );
+		$browser  = is_array( $browser ) ? $browser : array();
+		$b_hosts  = isset( $browser['hosts'] ) && is_array( $browser['hosts'] ) ? $browser['hosts'] : array();
+		$known    = isset( $browser['known'] ) && is_array( $browser['known'] ) ? $browser['known'] : array();
+		$new      = isset( $browser['new'] ) && is_array( $browser['new'] ) ? $browser['new'] : array();
+		$policy   = self::policy_text();
+		$names    = self::component_names();
+		$reviewed = self::reviewed();
+		$rows     = array();
 		foreach ( array_unique( array_merge( array_keys( $b_hosts ), array_keys( $server['hosts'] ) ) ) as $host ) {
 			$first = array();
 			$row   = array(
-				'host'    => $host,
-				'service' => self::service( $host ),
-				'browser' => null,
-				'server'  => null,
-				'new'     => in_array( $host, $new, true ),
-				'policy'  => null === $policy ? null : self::mentioned( $host, $policy ),
+				'host'     => $host,
+				'service'  => self::service( $host ),
+				'browser'  => null,
+				'server'   => null,
+				'new'      => in_array( $host, $new, true ),
+				'policy'   => null === $policy ? null : self::mentioned( $host, $policy ),
+				'reviewed' => isset( $reviewed[ $host ] ),
 			);
 			if ( isset( $b_hosts[ $host ] ) ) {
 				$row['browser'] = $b_hosts[ $host ];
@@ -333,6 +395,7 @@ class ERINV_Store {
 				$row['server'] = array(
 					'count'    => (int) $entry['count'],
 					'last'     => self::date( (int) $entry['last'] ),
+					'last_iso' => gmdate( 'c', (int) $entry['last'] ),
 					'sources'  => array_map(
 						function ( $key ) use ( $names ) {
 							if ( isset( $names[ $key ] ) ) {
@@ -346,33 +409,53 @@ class ERINV_Store {
 					'contexts' => $entry['contexts'],
 				);
 			}
-			$row['first'] = $first ? self::date( min( $first ) ) : '';
+			$first_ts         = $first ? min( $first ) : 0;
+			$row['first']     = $first_ts ? self::date( $first_ts ) : '';
+			$row['first_ts']  = $first_ts;
+			$row['first_iso'] = $first_ts ? gmdate( 'c', $first_ts ) : '';
 			// The same moment in two parts, so that the table can keep the time on one line.
-			$row['first_day']  = $first ? wp_date( get_option( 'date_format' ), min( $first ) ) : '';
-			$row['first_time'] = $first ? wp_date( get_option( 'time_format' ), min( $first ) ) : '';
-			$rows[]       = $row;
+			$row['first_day']  = $first_ts ? wp_date( get_option( 'date_format' ), $first_ts ) : '';
+			$row['first_time'] = $first_ts ? wp_date( get_option( 'time_format' ), $first_ts ) : '';
+			$rows[]            = $row;
 		}
-		usort(
-			$rows,
-			function ( $a, $b ) {
-				$rank_a = ( false === $a['policy'] ? 0 : 2 ) + ( $a['new'] ? 0 : 1 );
-				$rank_b = ( false === $b['policy'] ? 0 : 2 ) + ( $b['new'] ? 0 : 1 );
-				return $rank_a === $rank_b ? strcmp( $a['host'], $b['host'] ) : $rank_a - $rank_b;
-			}
-		);
+		usort( $rows, array( __CLASS__, 'compare_rows' ) );
 		$policy_id = (int) get_option( 'wp_page_for_privacy_policy' );
+		$scanned   = isset( $browser['scanned'] ) ? (int) $browser['scanned'] : 0;
 		return array(
-			'rows'         => $rows,
-			'scanned'      => isset( $browser['scanned'] ) ? self::date( (int) $browser['scanned'] ) : '',
-			'pages'        => isset( $browser['pages'] ) ? $browser['pages'] : array(),
-			'recording'    => self::recording(),
-			'server_since' => self::date( $server['since'] ),
-			'dropped'      => $server['dropped'],
-			'policy_url'   => null === $policy ? '' : (string) get_permalink( $policy_id ),
+			'rows'           => $rows,
+			'scanned'        => $scanned ? self::date( $scanned ) : '',
+			'scanned_days'   => $scanned ? (int) floor( ( time() - $scanned ) / DAY_IN_SECONDS ) : -1,
+			'pages'          => isset( $browser['pages'] ) ? $browser['pages'] : array(),
+			'recording'      => self::recording(),
+			'server_since'   => self::date( $server['since'] ),
+			'dropped'        => $server['dropped'],
+			'policy_url'     => null === $policy ? '' : (string) get_permalink( $policy_id ),
+			'policy_edit'    => null !== $policy && current_user_can( 'edit_post', $policy_id ) ? (string) get_edit_post_link( $policy_id, 'raw' ) : '',
+			'policy_changed' => null === $policy ? '' : wp_date( get_option( 'date_format' ), (int) get_post_modified_time( 'U', true, $policy_id ) ),
 		);
 	}
 
-	/** Lower-case text of the published privacy policy page, or null.
+	/** Order of the report: hosts still to review first (not named, not marked as reviewed), new hosts first within
+	 * each group, then by host name.
+	 *
+	 * @param array $a Row.
+	 * @param array $b Row.
+	 * @return int
+	 */
+	public static function compare_rows( $a, $b ) {
+		$rank   = function ( $row ) {
+			$group = false === $row['policy'] ? ( empty( $row['reviewed'] ) ? 0 : 2 ) : 4;
+			return $group + ( $row['new'] ? 0 : 1 );
+		};
+		$rank_a = $rank( $a );
+		$rank_b = $rank( $b );
+		return $rank_a === $rank_b ? strcmp( $a['host'], $b['host'] ) : $rank_a - $rank_b;
+	}
+
+	/** Lower-case text of the published privacy policy page, or null. Blocks such as synced patterns and shortcodes
+	 * that list services (as many consent plugins offer) are rendered first, so that their text counts as well.
+	 * Output they print is discarded.
+	 *
 	 * @return string|null
 	 */
 	private static function policy_text() {
@@ -380,8 +463,21 @@ class ERINV_Store {
 		if ( ! $id || 'publish' !== get_post_status( $id ) ) {
 			return null;
 		}
-		$post = get_post( $id );
-		return strtolower( wp_strip_all_tags( $post->post_content ) . ' ' . $post->post_title );
+		$post     = get_post( $id );
+		$content  = (string) $post->post_content;
+		$rendered = '';
+		ob_start();
+		try {
+			$rendered = do_shortcode( do_blocks( $content ) );
+		} catch ( Throwable $e ) {
+			$rendered = '';
+		}
+		ob_end_clean();
+		// Entities are decoded and every kind of white space (also the non-breaking space the editor inserts) becomes
+		// one space, so that "Google&nbsp;Fonts" counts as "google fonts".
+		$text = html_entity_decode( wp_strip_all_tags( $content . ' ' . $rendered . ' ' . $post->post_title ), ENT_QUOTES, 'UTF-8' );
+		$flat = preg_replace( '/\s+/u', ' ', $text );
+		return strtolower( null === $flat ? $text : $flat );
 	}
 
 	/** Whether the policy names the host, its domain or its known service.

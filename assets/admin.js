@@ -4,44 +4,75 @@
     const scanButton = document.getElementById('erinv-scan');
     if (!scanButton || typeof ERINV === 'undefined') return;
     const T = ERINV.text;
+    // Texts with a number use wp.i18n._n(): the translation picks the plural form of the language (Polish has three).
+    const _n = wp.i18n._n;
     const own = new Set(ERINV.own);
-    const status = document.getElementById('erinv-status');
-    const body = document.getElementById('erinv-results');
-    const summary = document.getElementById('erinv-summary');
-    const recording = document.getElementById('erinv-recording');
-    const toggle = document.getElementById('erinv-toggle');
-    const clear = document.getElementById('erinv-clear');
-    const csvButton = document.getElementById('erinv-csv');
-    const extra = document.getElementById('erinv-extra');
-    const overview = document.getElementById('erinv-overview');
-    const toolbar = document.getElementById('erinv-toolbar');
-    const filters = document.getElementById('erinv-filters');
-    const search = document.getElementById('erinv-search');
-    const table = document.getElementById('erinv-table');
-    const shown = document.getElementById('erinv-shown');
-    const empty = document.getElementById('erinv-empty');
-    const spinner = document.getElementById('erinv-spinner');
-    const progressWrap = document.getElementById('erinv-progress-wrap');
-    const progress = document.getElementById('erinv-progress');
-    const steps = document.getElementById('erinv-steps');
-    const flowCard = document.getElementById('erinv-flow-card');
-    const flowBox = document.getElementById('erinv-flow');
-    const changes = document.getElementById('erinv-changes');
-    const copyBox = document.getElementById('erinv-copy-box');
-    const copyButton = document.getElementById('erinv-copy');
-    const copyStatus = document.getElementById('erinv-copy-status');
-    const copyArea = document.getElementById('erinv-copy-area');
+    const $ = id => document.getElementById(id);
+    const wrap = document.querySelector('.erinv-wrap');
+    const status = $('erinv-status');
+    const body = $('erinv-results');
+    const summary = $('erinv-summary');
+    const recording = $('erinv-recording');
+    const toggle = $('erinv-toggle');
+    const clear = $('erinv-clear');
+    const csvButton = $('erinv-csv');
+    const stopButton = $('erinv-stop');
+    const headScan = $('erinv-head-scan');
+    const extra = $('erinv-extra');
+    const extraCount = $('erinv-extra-count');
+    const overview = $('erinv-overview');
+    const toolbar = $('erinv-toolbar');
+    const filters = $('erinv-filters');
+    const search = $('erinv-search');
+    const table = $('erinv-table');
+    const shown = $('erinv-shown');
+    const noMatch = $('erinv-nomatch');
+    const showAll = $('erinv-show-all');
+    const empty = $('erinv-empty');
+    const spinner = $('erinv-spinner');
+    const progressWrap = $('erinv-progress-wrap');
+    const progress = $('erinv-progress');
+    const steps = $('erinv-steps');
+    const flowCard = $('erinv-flow-card');
+    const flowBox = $('erinv-flow');
+    const changes = $('erinv-changes');
+    const copyBox = $('erinv-copy-box');
+    const copyButton = $('erinv-copy');
+    const copyStatus = $('erinv-copy-status');
+    const copyArea = $('erinv-copy-area');
+    const serverStatus = $('erinv-server-status');
+    const stale = $('erinv-stale');
     const still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const lang = document.documentElement.lang || undefined;
     let counted = false, flowObs = null;
     const FONT = /\.(woff2?|ttf|otf|eot)(\?|#|$)/i;
     // JSON blocks hold configuration that scripts load from (for example the emoji CDN); structured data (ld+json) is never loaded.
     const SCRIPT_TYPES = ['', 'text/javascript', 'application/javascript', 'module', 'application/json', 'importmap'];
-    let report = null, busy = false, filter = 'all';
+    // Attributes in which lazy loaders and consent tools keep an address until a script loads it.
+    const DEFERRED_ATTRS = ['data-src', 'data-lazy-src', 'data-original', 'data-bg', 'data-background', 'data-srcset', 'data-lazy-srcset'];
+    const STORE = 'erinv-view';
+    let report = null, busy = false, filter = 'all', sort = {key: '', dir: 1}, view = [], scanCtl = null, acting = false;
+
+    // A visually hidden live region for short confirmations (review marks, sorting).
+    const live = document.createElement('p');
+    live.className = 'screen-reader-text';
+    live.setAttribute('role', 'status');
+    live.setAttribute('aria-live', 'polite');
+    wrap.append(live);
+    function say(text) {
+        live.textContent = '';
+        setTimeout(() => { live.textContent = text; }, 60);
+    }
 
     function fmt(text) {
         const args = Array.prototype.slice.call(arguments, 1);
         let next = 0;
         return text.replace(/%(?:(\d)\$)?[sd]/g, (_, n) => String(args[n ? n - 1 : next++]));
+    }
+
+    /* Counts in the number format of the admin language. */
+    function num(n) {
+        try { return Number(n).toLocaleString(lang); } catch (_) { return String(n); }
     }
 
     function el(tag, text, className) {
@@ -66,13 +97,21 @@
         return node;
     }
 
+    function line(text) {
+        return el('p', text, 'erinv-status-line');
+    }
+
     async function post(data) {
         const response = await fetch(ERINV.url, {
             method: 'POST', credentials: 'same-origin',
             body: new URLSearchParams(Object.assign({nonce: ERINV.nonce}, data))
         });
-        const json = await response.json().catch(() => null);
-        if (!json) throw new Error(T.error);
+        const raw = (await response.text()).trim();
+        // check_ajax_referer() answers an expired nonce with "-1" and status 403; "0" means the login is gone.
+        if (raw === '-1' || raw === '0') throw new Error(T.expired);
+        let json = null;
+        try { json = JSON.parse(raw); } catch (_) { json = null; }
+        if (!json || typeof json !== 'object') throw new Error(T.error);
         if (!response.ok || !json.success) throw new Error((json.data && json.data.message) || T.error);
         return json.data;
     }
@@ -103,7 +142,11 @@
             add(host, type === 'inline-style' && FONT.test(url.pathname) ? 'font' : type, page);
         };
         const srcset = value => (value || '').split(',').map(part => part.trim().split(/\s+/)[0]).filter(Boolean);
-        doc.querySelectorAll('script[src]').forEach(node => take(node.getAttribute('src'), 'script'));
+        doc.querySelectorAll('script[src]').forEach(node => {
+            // Consent tools keep blocked scripts as type="text/plain" until consent is given.
+            const blocked = /^text\/plain$/i.test((node.getAttribute('type') || '').trim());
+            take(node.getAttribute('src'), blocked ? 'deferred' : 'script');
+        });
         doc.querySelectorAll('link[href]').forEach(node => {
             const rel = (node.getAttribute('rel') || '').toLowerCase().split(/\s+/);
             const as = (node.getAttribute('as') || '').toLowerCase();
@@ -134,6 +177,13 @@
         doc.querySelectorAll('form[action]').forEach(node => take(node.getAttribute('action'), 'form'));
         doc.querySelectorAll('[style]').forEach(node => cssUrls(node.getAttribute('style')).forEach(u => take(u, 'inline-style')));
         doc.querySelectorAll('style').forEach(node => cssUrls(node.textContent).forEach(u => take(u, 'inline-style')));
+        doc.querySelectorAll(DEFERRED_ATTRS.map(a => '[' + a + ']').join(',')).forEach(node => {
+            DEFERRED_ATTRS.forEach(a => {
+                const value = node.getAttribute(a);
+                if (!value) return;
+                (/srcset$/.test(a) ? srcset(value) : [value]).forEach(u => take(u, 'deferred'));
+            });
+        });
         doc.querySelectorAll('script:not([src])').forEach(node => {
             if (!SCRIPT_TYPES.includes((node.getAttribute('type') || '').toLowerCase())) return;
             const text = node.textContent.replace(/\\\//g, '/');
@@ -146,37 +196,67 @@
         });
     }
 
+    function extraLines() {
+        return extra.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    }
+
     function pagesToScan() {
         const list = ERINV.pages.slice(), notes = [], further = [];
-        extra.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean).slice(0, 20).forEach(line => {
+        extraLines().slice(0, ERINV.max).forEach(entry => {
             let url;
-            try { url = new URL(line, location.origin); } catch (_) { notes.push(fmt(T.foreign, line)); return; }
+            try { url = new URL(entry, location.origin); } catch (_) { notes.push(fmt(T.foreign, entry)); return; }
             if ((url.protocol === 'http:' || url.protocol === 'https:') && own.has(url.hostname.toLowerCase())) {
                 list.push(url.href);
                 further.push(path(url));
-            } else notes.push(fmt(T.foreign, line));
+            } else notes.push(fmt(T.foreign, entry));
         });
         return {list: Array.from(new Set(list)), notes, further};
     }
 
-    /* Busy state of the scan: spinner, progress bar, disabled buttons. */
+    /* Counter below the field of further pages. */
+    function countExtra() {
+        const n = extraLines().length;
+        extraCount.textContent = n ? fmt(
+            /* translators: 1: number of addresses entered, 2: maximum number of addresses. */
+            _n('%1$d of %2$d further page', '%1$d of %2$d further pages', ERINV.max, 'lw-external-request-inventory'),
+            Math.min(n, ERINV.max), ERINV.max
+        ) + (n > ERINV.max ? ' – ' + fmt(
+            /* translators: %d: maximum number of addresses. */
+            _n('Only the first %d address is scanned.', 'Only the first %d addresses are scanned.', ERINV.max, 'lw-external-request-inventory'),
+            ERINV.max
+        ) : '') : '';
+        extraCount.classList.toggle('is-over', n > ERINV.max);
+    }
+
+    function warnLeave(e) {
+        e.preventDefault();
+        e.returnValue = '';
+    }
+
+    /* Busy state of the scan: spinner, progress bar, stop button, disabled buttons. */
     function setBusy(on, total) {
         busy = on;
-        scanButton.disabled = on;
+        [scanButton, headScan, $('erinv-empty-scan')].forEach(b => { if (b) b.disabled = on; });
         scanButton.setAttribute('aria-busy', on ? 'true' : 'false');
-        const emptyScan = document.getElementById('erinv-empty-scan');
-        if (emptyScan) emptyScan.disabled = on;
         spinner.classList.toggle('is-active', on);
         progressWrap.hidden = !on;
+        const hadFocus = stopButton.contains(document.activeElement);
+        stopButton.hidden = !on;
         if (on) {
             progress.max = Math.max(1, total);
             progress.value = 0;
+            window.addEventListener('beforeunload', warnLeave);
+        } else {
+            window.removeEventListener('beforeunload', warnLeave);
+            if (hadFocus) scanButton.focus();
         }
     }
 
     /* Result line of a scan, with the pages that could not be scanned as an inline warning. */
-    function scanResult(text, notes) {
-        status.replaceChildren(el('p', text, 'erinv-status-line'));
+    function scanResult(text, notes, kind) {
+        const p = line(text);
+        if (kind === 'error') p.classList.add('erinv-status-error');
+        status.replaceChildren(p);
         if (notes.length) {
             const box = el('div', undefined, 'notice notice-warning inline erinv-notes');
             box.append(el('p', T.notes));
@@ -187,11 +267,33 @@
         }
     }
 
+    /* Load one page or stylesheet of this site, with a time limit and the stop button. */
+    async function load(href, extraInit) {
+        const ctl = new AbortController();
+        const onStop = () => ctl.abort();
+        scanCtl.signal.addEventListener('abort', onStop);
+        let slow = false;
+        const timer = setTimeout(() => { slow = true; ctl.abort(); }, ERINV.wait * 1000);
+        try {
+            // Redirects are not followed, so the browser never requests an address on another host.
+            return await fetch(href, Object.assign({credentials: 'omit', redirect: 'manual', signal: ctl.signal}, extraInit || {}));
+        } catch (error) {
+            if (slow) error.slow = true;
+            throw error;
+        } finally {
+            clearTimeout(timer);
+            scanCtl.signal.removeEventListener('abort', onStop);
+        }
+    }
+
     async function scan() {
         if (busy) return;
         const hosts = new Map(), ownCss = new Set(), pages = [];
         const {list, notes, further} = pagesToScan();
+        scanCtl = new AbortController();
+        const focusStop = scanButton === document.activeElement || headScan === document.activeElement || $('erinv-empty-scan') === document.activeElement;
         setBusy(true, list.length);
+        if (focusStop) stopButton.focus();
         let failed = 0;
         let current = null;
         const items = stepsStart(list);
@@ -207,13 +309,13 @@
         };
         try {
             for (let i = 0; i < list.length; i++) {
-                status.replaceChildren(el('p', fmt(T.scanning, i + 1, list.length, list[i]), 'erinv-status-line'));
+                if (scanCtl.signal.aborted) break;
+                status.replaceChildren(line(fmt(T.scanning, i + 1, list.length, list[i])));
                 progress.value = i;
                 current = {hosts: new Set(), fresh: 0};
                 stepSet(items[i], 'now');
                 try {
-                    // Redirects are not followed, so the browser never requests an address on another host.
-                    const response = await fetch(list[i], {credentials: 'omit', cache: 'no-store', redirect: 'manual'});
+                    const response = await load(list[i], {cache: 'no-store'});
                     if (response.type === 'opaqueredirect') {
                         failed++;
                         notes.push(fmt(T.redirect, list[i]));
@@ -227,36 +329,50 @@
                     pages.push(page);
                     collect(new DOMParser().parseFromString(html, 'text/html'), base, page, add, ownCss);
                     stepSet(items[i], 'done', current);
-                } catch (_) {
+                } catch (error) {
+                    if (scanCtl.signal.aborted) break;
                     failed++;
-                    notes.push(fmt(T.failed, list[i]));
+                    notes.push(fmt(error.slow ? T.slow : T.failed, list[i]));
                     stepSet(items[i], 'fail');
                 }
             }
             current = null;
-            progress.value = list.length;
-            for (const href of Array.from(ownCss).slice(0, 20)) {
+            // Stylesheets of this site, and the stylesheets of this site they import, up to 20 files.
+            const queue = Array.from(ownCss), seen = new Set(queue);
+            for (let i = 0; i < queue.length && i < 20 && !scanCtl.signal.aborted; i++) {
                 try {
-                    const response = await fetch(href, {credentials: 'omit', redirect: 'manual'});
+                    const response = await load(queue[i]);
                     if (!response.ok) continue; // Also skips stylesheets that redirect.
                     const base = new URL(response.url);
                     cssUrls((await response.text()).slice(0, 2000000)).forEach(value => {
                         let url;
                         try { url = new URL(value, base); } catch (_) { return; }
+                        if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
                         const host = url.hostname.toLowerCase();
-                        if ((url.protocol === 'http:' || url.protocol === 'https:') && !own.has(host)) add(host, FONT.test(url.pathname) ? 'font' : 'css', path(base));
+                        if (own.has(host)) {
+                            if (/\.css(\?|#|$)/i.test(url.pathname + url.search) && !seen.has(url.href)) { seen.add(url.href); queue.push(url.href); }
+                            return;
+                        }
+                        add(host, FONT.test(url.pathname) ? 'font' : 'css', path(base));
                     });
                 } catch (_) { /* A stylesheet that cannot be read is skipped. */ }
             }
+            if (scanCtl.signal.aborted) {
+                items.forEach(li => { if (/is-(wait|now)/.test(li.className)) stepSet(li, 'skip'); });
+                setBusy(false);
+                scanResult(T.stopped, []);
+                return;
+            }
+            progress.value = list.length;
             const payload = {};
             hosts.forEach((value, host) => { payload[host] = {types: Array.from(value.types), pages: Array.from(value.pages)}; });
             report = await post({action: 'erinv_save', hosts: JSON.stringify(payload), pages: JSON.stringify(pages), further: JSON.stringify(further)});
             setBusy(false);
             render();
-            scanResult(fmt(T.scanned, pages.length, failed, report.scanned), notes);
+            scanResult(failed ? fmt(T.scanned, pages.length, failed, report.scanned) : fmt(T.scannedOk, pages.length, report.scanned), notes);
         } catch (error) {
             setBusy(false);
-            scanResult(error.message, []);
+            scanResult(error.message, [], 'error');
         }
     }
 
@@ -288,12 +404,18 @@
             // Keep the current line visible inside the list without moving the page.
             const top = li.offsetTop - steps.offsetTop;
             if (top < steps.scrollTop || top + li.offsetHeight > steps.scrollTop + steps.clientHeight) steps.scrollTop = top - steps.clientHeight / 2;
-        } else if (kind === 'fail') {
+        } else if (kind === 'fail' || kind === 'skip') {
             state.textContent = T.stepFail;
         } else {
             const n = found ? found.hosts.size : 0;
-            state.replaceChildren(el('span', n ? (n === 1 ? T.stepOne : fmt(T.stepHosts, n)) : T.stepNone, n ? 'erinv-step-n' : ''));
-            if (found && found.fresh && found.fresh < n) state.append(el('span', ' · ' + fmt(T.stepNew, found.fresh), 'erinv-step-fresh'));
+            state.replaceChildren(el('span', n ? fmt(
+                /* translators: %d: number of hosts. */
+                _n('%d external host', '%d external hosts', n, 'lw-external-request-inventory'), n
+            ) : T.stepNone, n ? 'erinv-step-n' : ''));
+            if (found && found.fresh && found.fresh < n) state.append(el('span', ' · ' + fmt(
+                /* translators: %d: number of hosts. */
+                _n('%d not seen on earlier pages', '%d not seen on earlier pages', found.fresh, 'lw-external-request-inventory'), found.fresh
+            ), 'erinv-step-fresh'));
         }
     }
 
@@ -312,17 +434,22 @@
             ends.forEach(([n, end, suffix]) => { n.textContent = Math.round(end * e) + suffix; });
             if (ringNode) ringNode.style.setProperty('--erinv-share', (ringEnd * e).toFixed(1) + '%');
             if (p < 1) window.requestAnimationFrame(step);
+            else nodes.forEach(n => { n.textContent = num(parseInt(n.textContent, 10)) + (/ %$/.test(n.textContent) ? ' %' : ''); });
         }
         window.requestAnimationFrame(step);
     }
 
+    function setFilter(key) {
+        filter = key;
+        filters.querySelectorAll('.erinv-filter').forEach(b => b.setAttribute('aria-pressed', b.dataset.filter === key ? 'true' : 'false'));
+    }
+
     /* Jump to the row of a host: the list shows it, it is scrolled into view, marked briefly and focused. */
     function jump(host) {
-        filter = 'all';
-        filters.querySelectorAll('.erinv-filter').forEach(b => b.setAttribute('aria-pressed', b.dataset.filter === 'all' ? 'true' : 'false'));
+        setFilter('all');
         search.value = host;
         applyFilter();
-        const i = report.rows.findIndex(r => r.host === host);
+        const i = view.findIndex(r => r.host === host);
         const tr = body.rows[i];
         if (!tr) return;
         tr.tabIndex = -1;
@@ -334,12 +461,16 @@
         setTimeout(() => tr.classList.remove('erinv-flash'), 2400);
     }
 
+    function isOpen(row) {
+        return row.policy === false && !row.reviewed;
+    }
+
     function policyWord(row) {
-        return row.policy === null ? T.flowNa : (row.policy ? T.flowYes : T.flowNo);
+        return row.policy === null ? T.flowNa : (row.policy ? T.flowYes : (row.reviewed ? T.reviewed : T.flowNo));
     }
 
     function policyClass(row) {
-        return row.policy === null ? 'is-na' : (row.policy ? 'is-yes' : 'is-no');
+        return row.policy === null ? 'is-na' : (row.policy ? 'is-yes' : (row.reviewed ? 'is-rev' : 'is-no'));
     }
 
     /* Data flow: the two sources on the left, the hosts on the right, one curve per connection. */
@@ -349,7 +480,7 @@
         if (!rows.length) return;
         const list = rows.slice(0, 14);
         // The empty SVG comes from the page (template in the markup); paths are made in its namespace.
-        const svg = document.getElementById('erinv-flow-template').cloneNode(false);
+        const svg = $('erinv-flow-template').cloneNode(false);
         svg.removeAttribute('id');
         svg.removeAttribute('hidden');
         const sources = el('div', undefined, 'erinv-flow-sources');
@@ -358,7 +489,7 @@
             if (!n) return;
             const node = el('div', undefined, 'erinv-flow-source erinv-flow-' + key);
             node.dataset.source = key;
-            node.append(icon(ic), el('span', label, 'erinv-flow-source-l'), el('span', String(n), 'erinv-flow-source-n'));
+            node.append(icon(ic), el('span', label, 'erinv-flow-source-l'), el('span', num(n), 'erinv-flow-source-n'));
             sources.append(node);
             nodes[key] = node;
         });
@@ -382,7 +513,22 @@
         const grid = el('div', undefined, 'erinv-flow-grid');
         grid.append(svg, sources, hostsCol);
         flowBox.append(grid);
-        if (rows.length > list.length) flowBox.append(el('p', fmt(T.flowMore, rows.length - list.length), 'erinv-muted erinv-flow-more'));
+        if (rows.length > list.length) {
+            const more = el('button', fmt(
+                /* translators: %d: number of hosts. */
+                _n('+ %d more host in the list below', '+ %d more hosts in the list below', rows.length - list.length, 'lw-external-request-inventory'),
+                rows.length - list.length
+            ), 'button-link erinv-flow-more');
+            more.type = 'button';
+            more.addEventListener('click', () => {
+                setFilter('all');
+                search.value = '';
+                applyFilter();
+                $('erinv-hosts').scrollIntoView({block: 'start', behavior: still ? 'auto' : 'smooth'});
+                search.focus({preventScroll: true});
+            });
+            flowBox.append(more);
+        }
 
         function draw() {
             const box = grid.getBoundingClientRect();
@@ -390,11 +536,12 @@
             svg.setAttribute('width', Math.round(box.width));
             svg.setAttribute('height', Math.round(box.height));
             svg.replaceChildren();
+            const rtl = getComputedStyle(grid).direction === 'rtl';
             links.forEach((link, i) => {
                 const a = nodes[link.from].getBoundingClientRect();
                 const c = link.host.getBoundingClientRect();
-                const x1 = a.right - box.left, y1 = a.top + a.height / 2 - box.top;
-                const x2 = c.left - box.left, y2 = c.top + c.height / 2 - box.top;
+                const x1 = (rtl ? a.left : a.right) - box.left, y1 = a.top + a.height / 2 - box.top;
+                const x2 = (rtl ? c.right : c.left) - box.left, y2 = c.top + c.height / 2 - box.top;
                 const mid = (x1 + x2) / 2;
                 const p = document.createElementNS(svg.namespaceURI, 'path');
                 p.setAttribute('d', 'M' + x1.toFixed(1) + ' ' + y1.toFixed(1) + ' C' + mid.toFixed(1) + ' ' + y1.toFixed(1) + ' ' + mid.toFixed(1) + ' ' + y2.toFixed(1) + ' ' + x2.toFixed(1) + ' ' + y2.toFixed(1));
@@ -435,16 +582,20 @@
         const fresh = rows.filter(r => r.new);
         changes.hidden = !fresh.length;
         if (!fresh.length) return;
-        changes.querySelector('.erinv-changes-title').textContent = fresh.length === 1 ? T.chOne : fmt(T.chNew, fresh.length);
-        const list = document.getElementById('erinv-changes-list');
+        changes.querySelector('.erinv-changes-title').textContent = fmt(
+            /* translators: %d: number of hosts. */
+            _n('%d host appeared since the previous scan', '%d hosts appeared since the previous scan', fresh.length, 'lw-external-request-inventory'),
+            fresh.length
+        );
+        const list = $('erinv-changes-list');
         list.replaceChildren();
         fresh.forEach(row => {
             const b = el('button', undefined, 'erinv-change ' + policyClass(row));
             b.type = 'button';
-            b.setAttribute('aria-label', fmt(T.chJump, row.host) + (row.policy === false ? ' (' + T.chNo + ')' : ''));
+            b.setAttribute('aria-label', fmt(T.chJump, row.host) + (isOpen(row) ? ' (' + T.chNo + ')' : ''));
             b.append(appendHost(el('span', undefined, 'erinv-change-host'), row.host));
             if (row.service) b.append(el('span', row.service, 'erinv-change-service'));
-            if (row.policy === false) b.append(el('span', T.chNo, 'erinv-change-no'));
+            if (isOpen(row)) b.append(el('span', T.chNo, 'erinv-change-no'));
             b.addEventListener('click', () => jump(row.host));
             const li = el('li');
             li.append(b);
@@ -466,32 +617,36 @@
         appendHost(node, text.slice(i));
     }
 
-    /* Hosts not named in the privacy policy as plain text, as a starting point for the policy. */
+    /* Hosts not named in the privacy policy and not marked as reviewed, as plain text for the policy. */
     function copyText() {
         const lines = [fmt(T.copyHead, T.site, T.today), ''];
-        const rows = report.rows.filter(r => r.policy === false);
+        const rows = report.rows.filter(isOpen);
         rows.forEach(r => {
             lines.push(r.host + (r.service ? ' (' + r.service + ')' : ''));
             if (r.browser) lines.push('  - ' + fmt(T.copyB, r.browser.types.map(t => T.types[t] || t).join(', ')) + (r.browser.pages.length ? ' ' + fmt(T.copyPages, r.browser.pages.join(', ')) : ''));
-            if (r.server) lines.push('  - ' + (r.server.count === 1 ? fmt(T.copyS1, r.server.sources.join(', ')) : fmt(T.copyS, r.server.count, r.server.sources.join(', '))));
+            if (r.server) lines.push('  - ' + fmt(
+                /* translators: 1: number of requests, 2: components. */
+                _n('Server: %1$s request by %2$s', 'Server: %1$s requests by %2$s', r.server.count, 'lw-external-request-inventory'),
+                num(r.server.count), r.server.sources.join(', ')
+            ));
         });
         return rows.length ? lines.join('\n') + '\n' : '';
     }
 
     /* Small chips for resource types and contexts. */
     function chips(values, labels, className) {
-        const wrap = el('span', undefined, 'erinv-chips');
-        values.forEach(v => wrap.append(el('span', labels[v] || v, 'erinv-chip ' + (className || ''))));
-        return wrap;
+        const box = el('span', undefined, 'erinv-chips');
+        values.forEach(v => box.append(el('span', labels[v] || v, 'erinv-chip ' + (className || '') + (v === 'deferred' ? ' erinv-chip-deferred' : ''))));
+        return box;
     }
 
     function where(row, maxCount) {
-        const cell = el('td');
+        const cell = el('td', undefined, 'erinv-col-where');
         cell.dataset.label = T.cols[1];
         if (row.browser) {
-            const line = el('div', undefined, 'erinv-where');
-            line.append(el('span', T.browser, 'erinv-src erinv-src-browser'), chips(row.browser.types, T.types));
-            cell.append(line);
+            const entry = el('div', undefined, 'erinv-where');
+            entry.append(el('span', T.browser, 'erinv-src erinv-src-browser'), chips(row.browser.types, T.types));
+            cell.append(entry);
             if (row.browser.pages.length) {
                 const pages = el('div', undefined, 'erinv-muted erinv-pages');
                 pages.append(el('span', T.pagesLbl + ' ', 'screen-reader-text'), row.browser.pages.join('  '));
@@ -499,9 +654,13 @@
             }
         }
         if (row.server) {
-            const line = el('div', undefined, 'erinv-where');
-            line.append(el('span', T.server, 'erinv-src erinv-src-server'), el('span', row.server.count === 1 ? fmt(T.once, row.server.last) : fmt(T.times, row.server.count, row.server.last), 'erinv-count-text'));
-            cell.append(line);
+            const entry = el('div', undefined, 'erinv-where');
+            entry.append(el('span', T.server, 'erinv-src erinv-src-server'), el('span', fmt(
+                /* translators: 1: number of requests, 2: date and time. */
+                _n('%1$s request, last %2$s', '%1$s requests, last %2$s', row.server.count, 'lw-external-request-inventory'),
+                num(row.server.count), row.server.last
+            ), 'erinv-count-text'));
+            cell.append(entry);
             // Requests of this host compared with the busiest host: a bar for orientation, the number is in the text.
             const bar = el('span', undefined, 'erinv-bar');
             bar.setAttribute('aria-hidden', 'true');
@@ -516,21 +675,33 @@
         return cell;
     }
 
-    function policyBadge(row) {
-        const td = el('td');
+    function policyCell(row) {
+        const td = el('td', undefined, 'erinv-col-policy');
         td.dataset.label = T.cols[3];
         let badge;
-        if (row.policy === null) {
+        if (row.policy === null && !row.reviewed) {
             badge = el('span', undefined, 'erinv-pill erinv-pill-na');
             badge.append(icon('minus'), el('span', T.na));
         } else if (row.policy) {
             badge = el('span', undefined, 'erinv-pill erinv-pill-yes');
             badge.append(icon('yes-alt'), el('span', T.yes));
+        } else if (row.reviewed) {
+            badge = el('span', undefined, 'erinv-pill erinv-pill-rev');
+            badge.append(icon('saved'), el('span', T.reviewed));
         } else {
             badge = el('span', undefined, 'erinv-pill erinv-pill-no');
             badge.append(icon('warning'), el('span', T.no));
         }
         td.append(badge);
+        // Hosts the policy does not name can be marked as reviewed when the policy covers them in other words.
+        if (row.policy !== true) {
+            const b = el('button', row.reviewed ? T.unmarkRev : T.markRev, 'button-link erinv-review');
+            b.type = 'button';
+            b.dataset.host = row.host;
+            b.setAttribute('aria-label', fmt(row.reviewed ? T.unmarkFor : T.markRevFor, row.host));
+            b.addEventListener('click', () => review(row.host, !row.reviewed));
+            td.append(b);
+        }
         return td;
     }
 
@@ -543,9 +714,23 @@
         return node;
     }
 
-    function tile(number, label, kind) {
+    function tile(number, label, kind, action) {
         const box = el('div', undefined, 'erinv-tile' + (kind ? ' erinv-tile-' + kind : ''));
-        box.append(el('span', String(number), 'erinv-tile-n'), el('span', label, 'erinv-tile-l'));
+        box.append(el('span', num(number), 'erinv-tile-n'), el('span', label, 'erinv-tile-l'));
+        if (action) {
+            // The tile leads to the matching filter of the list.
+            const b = el('button', undefined, 'erinv-tile-link');
+            b.type = 'button';
+            b.setAttribute('aria-label', label + ': ' + num(number));
+            b.addEventListener('click', () => {
+                setFilter(action);
+                search.value = '';
+                applyFilter();
+                $('erinv-hosts').scrollIntoView({block: 'start', behavior: still ? 'auto' : 'smooth'});
+            });
+            box.append(b);
+            box.classList.add('has-link');
+        }
         return box;
     }
 
@@ -556,37 +741,44 @@
             return;
         }
         overview.hidden = false;
-        const notNamed = rows.filter(r => r.policy === false).length;
+        const open = rows.filter(isOpen).length;
         const named = rows.filter(r => r.policy === true).length;
         const checked = rows.filter(r => r.policy !== null).length;
+        const fresh = rows.filter(r => r.new).length;
         const tiles = el('div', undefined, 'erinv-tiles');
         tiles.append(
-            tile(rows.length, T.tileHosts, ''),
-            tile(notNamed, T.tileNo, notNamed ? 'bad' : 'ok'),
-            tile(rows.filter(r => r.new).length, T.tileNew, 'new')
+            tile(rows.length, T.tileHosts, '', 'all'),
+            tile(open, T.tileOpen, open ? 'bad' : 'ok', open ? 'no' : ''),
+            tile(fresh, T.tileNew, 'new', fresh ? 'new' : '')
         );
         const requests = rows.reduce((sum, r) => sum + (r.server ? r.server.count : 0), 0);
-        tiles.append(tile(requests, fmt(T.tileReq, report.server_since), 'server'));
+        tiles.append(tile(requests, fmt(T.tileReq, report.server_since), 'server', rows.some(r => r.server) ? 'server' : ''));
 
         // Coverage of the privacy policy, as a ring with the percentage in words next to it.
         const cover = el('div', undefined, 'erinv-tile erinv-tile-cover');
+        const text = el('span', undefined, 'erinv-cover-text');
         if (report.policy_url) {
             const pct = checked ? Math.round(named / checked * 100) : 0;
             cover.append(ring(named, checked));
-            const text = el('span', undefined, 'erinv-cover-text');
             text.append(el('span', pct + ' %', 'erinv-tile-n'), el('span', T.tileCover + ' (' + named + '/' + checked + ')', 'erinv-tile-l'));
-            const link = el('a', T.policyOpen, 'erinv-cover-link');
-            link.href = report.policy_url;
-            text.append(link);
-            cover.append(text);
+            if (report.policy_changed) text.append(el('span', fmt(T.policyDate, report.policy_changed), 'erinv-tile-l erinv-cover-date'));
+            const links = el('span', undefined, 'erinv-cover-links');
+            const view_ = el('a', T.policyOpen, 'erinv-cover-link');
+            view_.href = report.policy_url;
+            links.append(view_);
+            if (report.policy_edit) {
+                const edit = el('a', T.policyEdit, 'erinv-cover-link');
+                edit.href = report.policy_edit;
+                links.append(edit);
+            }
+            text.append(links);
         } else {
-            const text = el('span', undefined, 'erinv-cover-text');
             text.append(el('span', '–', 'erinv-tile-n'), el('span', T.nopolicy, 'erinv-tile-l'));
             const link = el('a', T.policySet, 'erinv-cover-link');
             link.href = ERINV.privacy;
             text.append(link);
-            cover.append(text);
         }
+        cover.append(text);
         tiles.append(cover);
         overview.append(tiles);
 
@@ -608,7 +800,7 @@
                 bar.append(part);
             }
             const item = el('li', undefined, 'erinv-legend-' + key);
-            item.append(el('span', undefined, 'erinv-swatch'), el('span', label + ': ' + n));
+            item.append(el('span', undefined, 'erinv-swatch'), el('span', label + ': ' + num(n)));
             legend.append(item);
         });
         split.append(bar, legend);
@@ -616,7 +808,8 @@
     }
 
     function matches(row, query) {
-        if (filter === 'no' && row.policy !== false) return false;
+        if (filter === 'no' && !isOpen(row)) return false;
+        if (filter === 'reviewed' && !row.reviewed) return false;
         if (filter === 'new' && !row.new) return false;
         if (filter === 'browser' && !row.browser) return false;
         if (filter === 'server' && !row.server) return false;
@@ -626,7 +819,8 @@
     function renderFilters(rows) {
         const options = [
             ['all', T.all, rows.length],
-            ['no', T.fNo, rows.filter(r => r.policy === false).length],
+            ['no', T.fNo, rows.filter(isOpen).length],
+            ['reviewed', T.fReviewed, rows.filter(r => r.reviewed).length],
             ['new', T.fNew, rows.filter(r => r.new).length],
             ['browser', T.browser, rows.filter(r => r.browser).length],
             ['server', T.server, rows.filter(r => r.server).length]
@@ -640,15 +834,18 @@
             const button = el('button', undefined, 'button erinv-filter');
             button.type = 'button';
             button.dataset.filter = key;
-            button.setAttribute('aria-pressed', filter === key ? 'true' : 'false');
-            button.append(el('span', label), el('span', String(n), 'erinv-filter-n'));
+            button.append(el('span', label), el('span', num(n), 'erinv-filter-n'));
             button.addEventListener('click', () => {
-                filter = key;
-                filters.querySelectorAll('.erinv-filter').forEach(b => b.setAttribute('aria-pressed', b === button ? 'true' : 'false'));
+                setFilter(key);
                 applyFilter();
             });
             filters.append(button);
         });
+        setFilter(filter);
+    }
+
+    function remember() {
+        try { sessionStorage.setItem(STORE, JSON.stringify({filter, q: search.value, sort})); } catch (_) { /* storage may be off */ }
     }
 
     function applyFilter() {
@@ -656,7 +853,7 @@
         const query = search.value.trim().toLowerCase();
         let count = 0;
         Array.prototype.forEach.call(body.rows, (tr, i) => {
-            const row = report.rows[i];
+            const row = view[i];
             const show = matches(row, query);
             tr.hidden = !show;
             if (show) count++;
@@ -664,17 +861,48 @@
             markText(tr.querySelector('.erinv-service'), row.service || '', show ? query : '');
         });
         const total = report.rows.length;
-        shown.textContent = count ? (count < total ? fmt(T.shown, count, total) : '') : T.noMatch;
+        shown.textContent = count ? (count < total ? fmt(
+            /* translators: 1: number of hosts shown, 2: number of hosts. */
+            _n('Showing %1$d of %2$d host.', 'Showing %1$d of %2$d hosts.', total, 'lw-external-request-inventory'),
+            count, total
+        ) : '') : T.noMatch;
+        noMatch.hidden = !total || count === total;
+        showAll.hidden = count === total;
+        table.hidden = !count;
+        remember();
+    }
+
+    /* Display order: the report order (hosts to review first), or the column the user sorted by. */
+    function ordered(rows) {
+        const list = rows.slice();
+        if (!sort.key) return list;
+        const rank = r => (isOpen(r) ? 0 : (r.policy === null ? 1 : (r.reviewed ? 2 : 3)));
+        list.sort((a, b) => {
+            let d = 0;
+            if (sort.key === 'host') d = a.host.localeCompare(b.host);
+            else if (sort.key === 'first') d = (a.first_ts || 0) - (b.first_ts || 0);
+            else if (sort.key === 'policy') d = rank(a) - rank(b);
+            return (d || a.host.localeCompare(b.host)) * (d ? sort.dir : 1);
+        });
+        return list;
+    }
+
+    function renderSort() {
+        document.querySelectorAll('.erinv-table th[data-sort]').forEach(th => {
+            th.setAttribute('aria-sort', th.dataset.sort === sort.key ? (sort.dir > 0 ? 'ascending' : 'descending') : 'none');
+        });
     }
 
     function render() {
         body.replaceChildren();
         const rows = report.rows;
+        view = ordered(rows);
         const maxCount = Math.max(1, ...rows.map(r => (r.server ? r.server.count : 0)));
-        rows.forEach(row => {
+        view.forEach(row => {
             const tr = document.createElement('tr');
-            if (row.policy === false) tr.className = 'erinv-row-no';
-            const host = el('td');
+            if (isOpen(row)) tr.className = 'erinv-row-no';
+            else if (row.reviewed && row.policy === false) tr.className = 'erinv-row-rev';
+            const host = el('td', undefined, 'erinv-col-host');
             host.dataset.label = T.cols[0];
             const name = el('div', undefined, 'erinv-host');
             name.append(appendHost(el('strong', undefined, 'erinv-host-name'), row.host));
@@ -682,17 +910,20 @@
             host.append(name);
             if (row.service) host.append(el('div', row.service, 'erinv-muted erinv-service'));
             /* Date and time: the time keeps "5:05 pm" together, so the line never breaks before "pm". */
-            const first = el('td');
+            const first = el('td', undefined, 'erinv-col-first');
             if (row.first_day) {
-                first.append(row.first_day + ' ', el('span', row.first_time, 'erinv-nowrap'));
+                const time = el('time');
+                if (row.first_iso) time.dateTime = row.first_iso;
+                time.append(row.first_day + ' ', el('span', row.first_time, 'erinv-nowrap'));
+                first.append(time);
             } else {
                 first.textContent = row.first;
             }
             first.dataset.label = T.cols[2];
-            tr.append(host, where(row, maxCount), first, policyBadge(row));
+            tr.append(host, where(row, maxCount), first, policyCell(row));
             body.append(tr);
         });
-        table.hidden = !rows.length;
+        renderSort();
         toolbar.hidden = !rows.length;
         empty.hidden = !!rows.length;
         renderOverview(rows);
@@ -701,16 +932,23 @@
         renderFlow(rows);
         renderFilters(rows);
         applyFilter();
+        if (!rows.length) table.hidden = true;
         copyBox.hidden = !rows.length;
         copyStatus.textContent = '';
         copyArea.hidden = true;
         summary.replaceChildren();
         if (!report.policy_url) {
             const box = el('div', undefined, 'notice notice-info inline');
-            box.append(el('p', T.nopolicy));
+            const p = el('p', T.nopolicy + ' ');
+            const link = el('a', T.policySet);
+            link.href = ERINV.privacy;
+            p.append(link);
+            box.append(p);
             summary.append(box);
         }
-        if (!busy) status.replaceChildren(el('p', report.scanned ? fmt(T.last, report.scanned, report.pages.length) : T.never, 'erinv-status-line'));
+        stale.hidden = !report.stale;
+        stale.querySelector('p').textContent = report.stale || '';
+        if (!busy) status.replaceChildren(line(report.scanned ? fmt(T.last, report.scanned, report.pages.length) : T.never));
         const state = el('p', undefined, 'erinv-rec-line');
         const pill = el('span', undefined, 'erinv-rec ' + (report.recording ? 'erinv-rec-on' : 'erinv-rec-off'));
         pill.append(el('span', undefined, 'erinv-rec-dot'), el('span', report.recording ? T.recOn : T.recOff));
@@ -718,19 +956,53 @@
         recording.replaceChildren(state);
         if (report.dropped) {
             const box = el('div', undefined, 'notice notice-warning inline');
-            box.append(el('p', fmt(T.dropped, report.dropped)));
+            box.append(el('p', fmt(
+                /* translators: %d: number of hosts. */
+                _n('%d further host was not stored because the list is full.', '%d further hosts were not stored because the list is full.', report.dropped, 'lw-external-request-inventory'),
+                report.dropped
+            )));
             recording.append(box);
         }
         toggle.replaceChildren(icon(report.recording ? 'controls-pause' : 'controls-play'), el('span', report.recording ? T.pause : T.resume));
         csvButton.disabled = !rows.length;
     }
 
-    async function action(task) {
+    function setActing(on) {
+        acting = on;
+        [toggle, clear].forEach(b => { b.disabled = on; });
+        document.querySelectorAll('.erinv-review').forEach(b => { b.disabled = on; });
+    }
+
+    async function action(task, done) {
+        if (acting) return;
+        setActing(true);
         try {
             report = await post({action: 'erinv_action', task});
+            setActing(false);
             render();
+            serverStatus.textContent = done;
         } catch (error) {
-            scanResult(error.message, []);
+            setActing(false);
+            serverStatus.textContent = error.message;
+        }
+    }
+
+    async function review(host, on) {
+        if (acting) return;
+        setActing(true);
+        try {
+            report = await post({action: 'erinv_action', task: on ? 'review' : 'unreview', host});
+            setActing(false);
+            render();
+            const b = body.querySelector('.erinv-review[data-host="' + CSS.escape(host) + '"]');
+            if (b && !b.closest('tr').hidden) b.focus();
+            else search.focus();
+            say(fmt(on ? T.revDone : T.revUndone, host));
+        } catch (error) {
+            setActing(false);
+            say(error.message);
+            shown.textContent = error.message;
+            noMatch.hidden = false;
         }
     }
 
@@ -742,7 +1014,8 @@
     }
 
     /* Confirmation in a modal dialog of the page. The native dialog keeps the focus inside, closes on Escape and
-       returns the focus to the button that opened it; Enter activates the focused button. */
+       returns the focus to the button that opened it. The focus starts on "Cancel", so Enter never deletes by
+       accident; a click on the backdrop cancels as well. */
     function confirmDialog(title, text, okLabel, onConfirm) {
         const dialog = el('dialog', undefined, 'erinv-dialog');
         const heading = el('h2', title);
@@ -755,23 +1028,32 @@
         const actions = el('p', undefined, 'erinv-dialog-actions');
         const cancel = el('button', T.cancel, 'button');
         cancel.type = 'button';
-        const ok = el('button', okLabel, 'button button-primary');
+        const ok = el('button', okLabel, 'button button-primary erinv-dialog-danger');
         ok.type = 'button';
         actions.append(cancel, ok);
         dialog.append(heading, message, actions);
         cancel.addEventListener('click', () => dialog.close('cancel'));
         ok.addEventListener('click', () => dialog.close('ok'));
+        dialog.addEventListener('click', e => { if (e.target === dialog) dialog.close('cancel'); });
         dialog.addEventListener('close', () => {
             dialog.remove();
             if (dialog.returnValue === 'ok') onConfirm();
         });
         document.body.append(dialog);
         dialog.showModal();
-        ok.focus();
+        cancel.focus();
+    }
+
+    function startScan() {
+        $('erinv-scan-card').scrollIntoView({block: 'nearest', behavior: still ? 'auto' : 'smooth'});
+        scan();
     }
 
     scanButton.addEventListener('click', scan);
-    document.getElementById('erinv-empty-scan').addEventListener('click', () => { scanButton.focus(); scan(); });
+    headScan.addEventListener('click', startScan);
+    $('erinv-empty-scan').addEventListener('click', startScan);
+    stopButton.addEventListener('click', () => { if (scanCtl) scanCtl.abort(); });
+    extra.addEventListener('input', countExtra);
     search.addEventListener('input', applyFilter);
     search.addEventListener('keydown', e => {
         if (e.key === 'Escape' && search.value) {
@@ -779,6 +1061,21 @@
             search.value = '';
             applyFilter();
         }
+    });
+    showAll.addEventListener('click', () => {
+        setFilter('all');
+        search.value = '';
+        applyFilter();
+        search.focus();
+    });
+    document.querySelectorAll('.erinv-table th[data-sort] .erinv-sort').forEach(b => {
+        b.addEventListener('click', () => {
+            const key = b.parentElement.dataset.sort;
+            sort = sort.key === key ? (sort.dir > 0 ? {key, dir: -1} : {key: '', dir: 1}) : {key, dir: 1};
+            render();
+            remember();
+            if (sort.key) say(fmt(T.sorted, b.textContent.trim(), sort.dir > 0 ? T.asc : T.desc));
+        });
     });
     document.addEventListener('keydown', e => {
         const t = e.target;
@@ -813,22 +1110,48 @@
             }, fallback);
         } else fallback();
     });
-    toggle.addEventListener('click', () => action(report && report.recording ? 'pause' : 'resume'));
-    clear.addEventListener('click', () => confirmDialog(T.clearTitle, T.confirmClr, T.clearOk, () => action('clear')));
+    toggle.addEventListener('click', () => {
+        const on = !(report && report.recording);
+        action(on ? 'resume' : 'pause', on ? T.resumed : T.paused);
+    });
+    clear.addEventListener('click', () => confirmDialog(T.clearTitle, T.confirmClr, T.clearOk, () => action('clear', T.cleared)));
     csvButton.addEventListener('click', () => {
+        // The file holds the hosts the list shows: all of them, or those of the current filter.
+        const query = search.value.trim().toLowerCase();
+        const rows = view.filter(r => matches(r, query));
         const data = [T.csv];
-        report.rows.forEach(r => data.push([
+        rows.forEach(r => data.push([
             r.host, r.service,
             r.browser ? r.browser.types.join('|') : '', r.browser ? r.browser.pages.join('|') : '',
             r.server ? r.server.count : '', r.server ? r.server.last : '', r.server ? r.server.sources.join('|') : '', r.server ? r.server.contexts.join('|') : '',
-            r.first, r.new ? 'yes' : '', r.policy === null ? '' : (r.policy ? 'named' : 'not named')
+            r.first, r.new ? 'yes' : '', r.policy === null ? '' : (r.policy ? 'named' : 'not named'),
+            r.reviewed ? 'yes' : '', r.first_iso || '', r.server ? r.server.last_iso : ''
         ]));
-        const blob = new Blob(['﻿' + data.map(row => row.map(csv).join(',')).join('\r\n')], {type: 'text/csv;charset=utf-8'});
+        const blob = new Blob(['\ufeff' + data.map(row => row.map(csv).join(',')).join('\r\n')], {type: 'text/csv;charset=utf-8'});
         const url = URL.createObjectURL(blob), a = document.createElement('a');
-        a.href = url; a.download = 'external-requests.csv';
+        a.href = url; a.download = T.csvName;
         a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+        status.replaceChildren(line(rows.length < report.rows.length ? fmt(
+            /* translators: 1: number of hosts in the file, 2: number of hosts. */
+            _n('CSV file with %1$d of %2$d host saved (current filter).', 'CSV file with %1$d of %2$d hosts saved (current filter).', report.rows.length, 'lw-external-request-inventory'),
+            rows.length, report.rows.length
+        ) : fmt(
+            /* translators: %d: number of hosts. */
+            _n('CSV file with %d host saved.', 'CSV file with %d hosts saved.', rows.length, 'lw-external-request-inventory'),
+            rows.length
+        )));
     });
 
-    status.replaceChildren(el('p', T.loading, 'erinv-status-line'));
-    post({action: 'erinv_report'}).then(data => { report = data; render(); }).catch(error => { scanResult(error.message, []); });
+    // The view of the previous visit in this browser tab: filter, search and sort order.
+    try {
+        const saved = JSON.parse(sessionStorage.getItem(STORE) || 'null');
+        if (saved) {
+            filter = typeof saved.filter === 'string' ? saved.filter : 'all';
+            search.value = typeof saved.q === 'string' ? saved.q.slice(0, 200) : '';
+            if (saved.sort && ['host', 'first', 'policy', ''].includes(saved.sort.key)) sort = {key: saved.sort.key, dir: saved.sort.dir < 0 ? -1 : 1};
+        }
+    } catch (_) { /* storage may be off */ }
+    countExtra();
+    status.replaceChildren(line(T.loading));
+    post({action: 'erinv_report'}).then(data => { report = data; render(); }).catch(error => { scanResult(error.message, [], 'error'); });
 }());

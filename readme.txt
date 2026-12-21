@@ -2,9 +2,9 @@
 Contributors: lwitsolutions
 Tags: privacy, gdpr, external requests, third party, http api
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 0.4.0
+Stable tag: 0.5.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,12 +19,13 @@ LW External Request Inventory collects these hosts from two sides and puts them 
 Requests:
 
 * **Server:** every request that WordPress, a plugin or the theme makes through the WordPress HTTP API, with the plugin or theme that made it, how often, when last, and in which context (cron, admin, front end, AJAX, REST API, WP-CLI). Recording starts on activation, runs while the plugin is active and can be paused.
-* **Browser:** scripts, stylesheets, fonts, images, audio and video, iframes, embeds, form targets and preconnect hints that point to other hosts in your public pages. The scan loads the home page, the privacy policy and the latest posts and pages, plus any further pages of the site you enter. Pages are loaded without cookies, the way a first-time visitor receives them before any consent. Stylesheets of your own site are read as well, so fonts imported from CSS are found.
+* **Browser:** scripts, stylesheets, fonts, images, audio and video, iframes, embeds, form targets and preconnect hints that point to other hosts in your public pages. The scan loads the home page, the privacy policy and the latest posts and pages, plus any further pages of the site you enter. Pages are loaded without cookies, the way a first-time visitor receives them before any consent. Stylesheets of your own site are read as well, so fonts imported from CSS are found. Addresses that lazy loaders or consent tools keep in data attributes until a script loads them are listed as "deferred".
 
 Each host is checked against the published privacy policy page from Settings > Privacy: is the host, its domain or
 the name of a well-known service (for example "Google Fonts" or "YouTube") mentioned? Hosts that are not named and
-hosts that are new since the previous scan come first. The list can be exported as CSV, for example for a record of
-processing activities.
+hosts that are new since the previous scan come first. If the policy covers a host in other words, the host can be
+marked as reviewed. The list can be sorted, filtered and exported as CSV, for example for a record of processing
+activities.
 
 = Privacy =
 
@@ -37,9 +38,9 @@ Uninstalling removes all stored data, on multisite on every site.
 
 = Limits =
 
-* Resources that scripts add after the page has loaded, or only after consent, are not visible to the scan. Hosts written in inline scripts are reported as "named in inline script".
+* Resources that scripts add after the page has loaded are not visible to the scan. Hosts written in inline scripts are reported as "named in inline script"; addresses kept in data attributes or in scripts of type text/plain as "deferred".
 * Requests that bypass the WordPress HTTP API (for example direct cURL calls) are not recorded.
-* Pages and stylesheets that redirect are not followed. A page that redirects is listed as not loaded; enter its final address instead.
+* Pages and stylesheets that redirect are not followed. A page that redirects is listed as not loaded; enter its final address instead. A page that does not answer within 30 seconds is skipped.
 * The privacy policy check is a text match and a prompt for review, not legal advice.
 * Lists keep up to 300 hosts.
 
@@ -55,9 +56,10 @@ The privacy policy check uses the published page selected under Settings > Priva
 
 1. Go to Tools > External Requests. Server requests are recorded from activation; the card "Server requests" shows since when.
 2. In the card "Browser scan", optionally enter further pages of this site in "Further pages of this site, one address per line", then click "Scan pages". A checklist shows each page as it is loaded.
-3. Read the list "External hosts". In the column "Privacy policy", "not named" means the host, its domain and its service name do not appear in the privacy policy page; "new" marks hosts that appeared since the previous scan. "Filter hosts" and the buttons above the list (All, Not named, New, Browser, Server) narrow it down.
-4. Click "Copy hosts not named as text" for a list to review, or "Export as CSV" for the whole list.
-5. In the card "Server requests", "Pause recording" stops the server log and "Clear server log" starts a new one after a confirmation.
+3. Read the list "External hosts". In the column "Privacy policy", "not named" means the host, its domain and its service name do not appear in the privacy policy page; "new" marks hosts that appeared since the previous scan. "Filter hosts" and the buttons above the list (All, Not named, Reviewed, New, Browser, Server) narrow it down; the column headings sort it.
+4. If the privacy policy covers a host in other words, click "Mark as reviewed" below its state. The host moves down the list and is left out of the copied text; "Undo review" removes the mark.
+5. Click "Copy hosts not named as text" for a list to review, or "Export as CSV" for the hosts the list shows.
+6. In the card "Server requests", "Pause recording" stops the server log and "Clear server log" starts a new one after a confirmation. The Help button at the top of the screen sums up these steps and the keyboard shortcuts.
 
 == Frequently Asked Questions ==
 
@@ -82,16 +84,41 @@ theme feature or embed that loads it. The plugin does not give legal advice.
 Server requests are made by WordPress and plugins, for example update checks or API calls. They do not reach visitors'
 browsers, but they can still transfer data such as the site address.
 
+= Which pages does the scan load? =
+
+The home page, the published privacy policy page, the five latest posts and the three latest pages, plus up to 20
+further addresses of this site that you enter. They are loaded one after the other in your browser; "Stop scan" ends
+the scan without saving.
+
+= What does "deferred" mean? =
+
+The address is in the page, but not in a place the browser loads right away: in a data attribute such as data-src,
+which lazy loaders and consent tools use, or in a script of type text/plain. A script loads it later, often only after
+consent. The privacy policy should name such hosts as well.
+
 = What does uninstalling remove? =
 
-All three options the plugin uses, on multisite on every site. Nothing else is stored.
+All three options the plugin uses (server log, last scan, settings with the reviewed hosts), on multisite on every
+site. Nothing else is stored.
 
 == Screenshots ==
 
-1. The host list: a video host that is new since the previous scan and that WordPress also contacted during a cron job, a plugin's API, core update checks, and scripts, fonts and embeds from the public pages, each checked against the privacy policy.
-2. Tools > External Requests: browser scan of the public pages and the server-side request log.
+1. The host list, sortable by column: hosts that are new since the previous scan (one of them deferred until consent), a plugin's API, core update checks, a host marked as reviewed, and scripts, fonts and embeds from the public pages, each checked against the privacy policy.
+2. Tools > External Requests: the overview with the coverage of the privacy policy, the new hosts, the browser scan, the server-side request log and the data flow.
 
 == Changelog ==
+
+= 0.5.0 =
+* Hosts that the privacy policy covers in other words can be marked as reviewed. They move down the list, get their own filter and are left out of the copied text.
+* The list can be sorted by host, first seen and privacy policy state. Filter, search and sort order stay while the browser tab is open.
+* The scan can be stopped, waits at most 30 seconds per page and warns before the page is left during a scan.
+* Addresses in data attributes (lazy loaders, consent tools) and scripts of type text/plain are listed as "deferred". Stylesheets of this site that are imported by other stylesheets are read as well.
+* Requests that another filter has already answered without contacting the host are no longer counted.
+* The privacy policy check also reads synced patterns and shortcodes of the policy page and treats non-breaking spaces as spaces.
+* New: "Scan pages" at the top of the screen, a Help tab, a link from the plugin list, tiles that open the matching filter, an edit link and the date of the last change of the privacy policy, a note when the last scan is older than 30 days, and a counter for further pages.
+* CSV: the file name contains the site and the date, the export follows the current filter and adds the columns reviewed, first_seen_utc and server_last_utc.
+* Accessibility: the focus starts on "Cancel" in the confirmation dialog, scrollable areas can be reached with the keyboard, status messages for the server log and the review marks are announced, and the screen supports high contrast mode, right-to-left languages and printing.
+* Suggested text for the privacy policy guide under Settings > Privacy.
 
 = 0.4.0 =
 * Renamed to LW External Request Inventory; the slug, text domain and screen address are now lw-external-request-inventory.
@@ -129,3 +156,8 @@ All three options the plugin uses, on multisite on every site. Nothing else is s
 
 = 0.1.0 =
 * First version: server-side request log, browser scan of public pages, privacy policy check, CSV export.
+
+== Upgrade Notice ==
+
+= 0.5.0 =
+Mark hosts as reviewed, sort the list, stop a running scan and find addresses that lazy loaders and consent tools defer. No change to what leaves the site: the plugin still makes no external requests.
