@@ -29,11 +29,12 @@ activities.
 
 = Privacy =
 
-The plugin stores host names, counts, dates, the names of the components that made server requests, and the paths of
-the scanned pages. It does not store full URLs, query strings, request bodies or visitor data. To name the plugin or
-theme behind a server request, the plugin reads the PHP call stack without arguments and keeps only the folder name of
+The plugin stores host names, counts, dates, the names of the components that made server requests, the paths of the
+scanned pages and the review marks. It does not store full URLs, query strings, request bodies or visitor data. To name the plugin or
+theme behind a server request, the plugin reads the PHP call stack without arguments and keeps only the folder or file name of
 the component. The browser scan runs in the administrator's browser, loads pages of this site, does not follow
-redirects and does not request external files. The plugin makes no external requests and sets no cookies.
+redirects and does not request external files. The filter, search text and sort order of the list are kept in the session storage of the browser tab.
+The plugin makes no external requests and sets no cookies.
 Uninstalling removes all stored data, on multisite on every site.
 
 = Limits =
@@ -99,7 +100,7 @@ consent. The privacy policy should name such hosts as well.
 = What does uninstalling remove? =
 
 All three options the plugin uses (server log, last scan, settings with the reviewed hosts), on multisite on every
-site. Nothing else is stored.
+site. Nothing else is stored in the database.
 
 == Screenshots ==
 
@@ -143,7 +144,7 @@ site. Nothing else is stored.
 = 0.2.0 =
 * Overview above the list: tiles for hosts, hosts not named in the privacy policy, new hosts and server requests, a ring for the share the privacy policy names, and a bar that shows where the hosts were found.
 * The host list can be filtered by text and by state (not named, new, browser, server), with counts on each filter.
-* Resource types and request contexts appear as labels, the privacy policy check as a coloured badge with an icon, and each server host shows a bar for its number of requests.
+* Resource types and request contexts appear as labels, the privacy policy check as a colored badge with an icon, and each server host shows a bar for its number of requests.
 * The scan shows a progress bar and a spinner; pages that could not be scanned are listed in a warning box.
 * Browser scan and server log are side by side as cards; the recording state is shown as a badge.
 * An empty list explains what to do next and offers the scan; on small screens each table cell carries its column name.
