@@ -22,7 +22,8 @@ require_once __DIR__ . '/includes/class-erinv-store.php';
 
 register_activation_hook( __FILE__, 'erinv_activate' );
 if ( ERINV_Store::recording() ) {
-	add_filter( 'pre_http_request', array( 'ERINV_Store', 'observe' ), 10, 3 );
+	// The last filter: it sees whether another one has answered the request without contacting the host.
+	add_filter( 'pre_http_request', array( 'ERINV_Store', 'observe' ), PHP_INT_MAX, 3 );
 }
 add_action( 'admin_menu', 'erinv_admin_menu' );
 add_action( 'admin_enqueue_scripts', 'erinv_admin_assets' );
@@ -155,7 +156,17 @@ function erinv_scan_urls() {
 			$urls[] = get_permalink( $id );
 		}
 	}
-	return array_values( array_unique( array_filter( $urls ) ) );
+	// A plugin can point a permalink to another website. The scan loads pages of this site only.
+	return array_values(
+		array_unique(
+			array_filter(
+				$urls,
+				function ( $url ) {
+					return ERINV_Store::is_own( strtolower( (string) wp_parse_url( (string) $url, PHP_URL_HOST ) ) );
+				}
+			)
+		)
+	);
 }
 
 /**
@@ -197,7 +208,7 @@ function erinv_admin_assets( $hook ) {
 			'nonce'   => wp_create_nonce( 'erinv' ),
 			'pages'   => erinv_scan_urls(),
 			'privacy' => admin_url( 'options-privacy.php' ),
-			'own'     => array_values( array_unique( array_filter( array( ERINV_Store::host( home_url() ), ERINV_Store::host( site_url() ) ) ) ) ),
+			'own'     => ERINV_Store::own_hosts(),
 			'max'     => 20,
 			'wait'    => 30,
 			'text'    => array(
@@ -506,7 +517,9 @@ function erinv_ajax_save() {
 		wp_send_json_error( array( 'message' => __( 'Invalid request.', 'lw-external-request-inventory' ) ), 400 );
 	}
 	$more = is_array( $more ) ? array_slice( ERINV_Store::clean_paths( $more ), 0, 20 ) : array();
-	ERINV_Store::save_scan( ERINV_Store::clean_scan( $raw ), array_slice( ERINV_Store::clean_paths( $pages ), 0, 40 ), $more );
+	// With plain permalinks every page has the path of the home page, which is scanned anyway.
+	$more = array_values( array_diff( $more, array( (string) wp_parse_url( home_url( '/' ), PHP_URL_PATH ) ) ) );
+	ERINV_Store::save_scan( ERINV_Store::clean_scan( $raw ), array_slice( ERINV_Store::clean_paths( $pages ), 0, 40 ), $more, min( 40, count( $pages ) ) );
 	wp_send_json_success( erinv_report() );
 }
 

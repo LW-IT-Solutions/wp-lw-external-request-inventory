@@ -95,9 +95,9 @@ class ERINV_Store {
 		return true;
 	}
 
-	/** Note an outgoing HTTP API request. Hooked to pre_http_request; never changes the request.
-	 * A request that another filter has already answered (for example from a cache) does not leave the site and is
-	 * not counted.
+	/** Note an outgoing HTTP API request. Hooked to pre_http_request as the last filter; never changes the request.
+	 * A request that another filter has already answered (for example from a cache) or that WP_HTTP_BLOCK_EXTERNAL
+	 * blocks does not leave the site and is not counted.
 	 *
 	 * @param false|array|WP_Error $preempt Short-circuit value of other filters.
 	 * @param array                $args    Request arguments.
@@ -109,11 +109,12 @@ class ERINV_Store {
 			return $preempt;
 		}
 		$host = self::host( (string) $url );
-		if ( '' === $host || self::is_own( $host ) ) {
+		if ( '' === $host || self::is_own( $host ) || ( new WP_Http() )->block_request( $url ) ) {
 			return $preempt;
 		}
 		if ( ! self::$pending ) {
-			add_action( 'shutdown', array( __CLASS__, 'flush' ) );
+			// Last, so that requests which other shutdown actions send are written as well.
+			add_action( 'shutdown', array( __CLASS__, 'flush' ), PHP_INT_MAX );
 		}
 		if ( ! isset( self::$pending[ $host ] ) ) {
 			self::$pending[ $host ] = array(
@@ -213,8 +214,8 @@ class ERINV_Store {
 				if ( $slug === $own ) {
 					continue;
 				}
-				// Code runs from a plugin folder only while that plugin is active; anything else there is a must-use plugin.
-				return isset( $active[ $slug ] ) ? 'plugin:' . $slug : 'mu-plugin:' . basename( $slug, '.php' );
+				// A plugin that is being activated or deleted is not in the list of active plugins, but in the plugins folder.
+				return isset( $active[ $slug ] ) || file_exists( dirname( __DIR__, 2 ) . '/' . $slug ) ? 'plugin:' . $slug : 'mu-plugin:' . basename( $slug, '.php' );
 			}
 			if ( 0 === strpos( $file, $theme_root ) ) {
 				return 'theme:' . strtok( substr( $file, strlen( $theme_root ) ), '/' );
@@ -267,6 +268,17 @@ class ERINV_Store {
 		return preg_match( '/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9-]{2,63}$/', $host ) ? $host : '';
 	}
 
+	/** Hosts of this site as the addresses contain them, also names without a dot such as "localhost".
+	 * @return array
+	 */
+	public static function own_hosts() {
+		$own = array();
+		foreach ( array( home_url(), site_url(), admin_url() ) as $url ) {
+			$own[] = trim( strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) ), '[]' );
+		}
+		return array_values( array_unique( array_filter( $own ) ) );
+	}
+
 	/** Whether a host belongs to this site.
 	 * @param string $host Host.
 	 * @return bool
@@ -274,7 +286,7 @@ class ERINV_Store {
 	public static function is_own( $host ) {
 		static $own = null;
 		if ( null === $own ) {
-			$own = array_filter( array_unique( array( self::host( home_url() ), self::host( site_url() ), self::host( admin_url() ) ) ) );
+			$own = self::own_hosts();
 		}
 		return in_array( $host, $own, true );
 	}
@@ -283,9 +295,10 @@ class ERINV_Store {
 	 * @param array $hosts Host => array( 'types' => array, 'pages' => array ), already validated.
 	 * @param array $pages   Scanned page paths.
 	 * @param array $further Paths of the further pages entered for this scan.
+	 * @param int   $count   Number of scanned pages. With plain permalinks several pages share one path.
 	 * @return array Stored scan.
 	 */
-	public static function save_scan( $hosts, $pages, $further = array() ) {
+	public static function save_scan( $hosts, $pages, $further = array(), $count = 0 ) {
 		$old   = get_option( self::BROWSER, array() );
 		$old   = is_array( $old ) ? $old : array();
 		$known = isset( $old['known'] ) && is_array( $old['known'] ) ? $old['known'] : array();
@@ -306,6 +319,7 @@ class ERINV_Store {
 		$scan = array(
 			'scanned' => $now,
 			'pages'   => $pages,
+			'count'   => max( (int) $count, count( $pages ) ),
 			'further' => $further,
 			'hosts'   => $hosts,
 			'known'   => $known,
@@ -426,6 +440,7 @@ class ERINV_Store {
 			'scanned'        => $scanned ? self::date( $scanned ) : '',
 			'scanned_days'   => $scanned ? (int) floor( ( time() - $scanned ) / DAY_IN_SECONDS ) : -1,
 			'pages'          => isset( $browser['pages'] ) ? $browser['pages'] : array(),
+			'page_count'     => isset( $browser['count'] ) ? (int) $browser['count'] : count( isset( $browser['pages'] ) ? (array) $browser['pages'] : array() ),
 			'recording'      => self::recording(),
 			'server_since'   => self::date( $server['since'] ),
 			'dropped'        => $server['dropped'],
@@ -560,7 +575,7 @@ class ERINV_Store {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 		foreach ( get_plugins() as $file => $data ) {
-			$slug = false === strpos( $file, '/' ) ? basename( $file, '.php' ) : strtok( $file, '/' );
+			$slug = strtok( $file, '/' );
 			/* translators: %s: plugin name. */
 			$names[ 'plugin:' . $slug ] = sprintf( __( 'Plugin: %s', 'lw-external-request-inventory' ), $data['Name'] );
 		}

@@ -6,7 +6,7 @@
     const T = ERINV.text;
     // Texts with a number use wp.i18n._n(): the translation picks the plural form of the language (Polish has three).
     const _n = wp.i18n._n;
-    const own = new Set(ERINV.own);
+    const own = new Set(ERINV.own.concat(location.hostname.toLowerCase().replace(/^\[|\]$/g, '')));
     const $ = id => document.getElementById(id);
     const wrap = document.querySelector('.erinv-wrap');
     const status = $('erinv-status');
@@ -122,6 +122,7 @@
 
     function cssUrls(text) {
         const found = [];
+        text = text.replace(/\/\*[\s\S]*?\*\//g, ' ');
         const patterns = [/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, /@import\s+(['"])([^'"]+)\1/gi];
         patterns.forEach(re => { let m; while ((m = re.exec(text))) found.push(m[2]); });
         return found;
@@ -185,13 +186,17 @@
             });
         });
         doc.querySelectorAll('script:not([src])').forEach(node => {
-            if (!SCRIPT_TYPES.includes((node.getAttribute('type') || '').toLowerCase())) return;
+            const kind = (node.getAttribute('type') || '').trim().toLowerCase();
+            // Consent tools keep blocked inline scripts as type="text/plain" as well.
+            const blocked = kind === 'text/plain';
+            if (!blocked && !SCRIPT_TYPES.includes(kind)) return;
             const text = node.textContent.replace(/\\\//g, '/');
-            const re = /["'`(=\s](?:https?:)?\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi;
+            // After white space only with a protocol: "//name.word" there is a comment. XML namespaces are never loaded.
+            const re = /(?:["'`(=\s]https?:|["'`(=])\/\/(?!www\.w3\.org\/(?:1998|1999|2000)\/)([a-z0-9-]+(?:\.[a-z0-9-]+)+)/gi;
             let m;
             while ((m = re.exec(text))) {
                 const host = m[1].toLowerCase();
-                if (!own.has(host) && /[a-z]/.test(host.split('.').pop())) add(host, 'inline-script', page);
+                if (!own.has(host) && /[a-z]/.test(host.split('.').pop())) add(host, blocked ? 'deferred' : 'inline-script', page);
             }
         });
     }
@@ -267,7 +272,8 @@
         }
     }
 
-    /* Load one page or stylesheet of this site, with a time limit and the stop button. */
+    /* Load one page or stylesheet of this site, with a time limit and the stop button. Both also cover the transfer
+       of the content, not only the start of the answer. */
     async function load(href, extraInit) {
         const ctl = new AbortController();
         const onStop = () => ctl.abort();
@@ -276,7 +282,8 @@
         const timer = setTimeout(() => { slow = true; ctl.abort(); }, ERINV.wait * 1000);
         try {
             // Redirects are not followed, so the browser never requests an address on another host.
-            return await fetch(href, Object.assign({credentials: 'omit', redirect: 'manual', signal: ctl.signal}, extraInit || {}));
+            const response = await fetch(href, Object.assign({credentials: 'omit', redirect: 'manual', signal: ctl.signal}, extraInit || {}));
+            return {response, text: response.ok ? await response.text() : ''};
         } catch (error) {
             if (slow) error.slow = true;
             throw error;
@@ -315,7 +322,7 @@
                 current = {hosts: new Set(), fresh: 0};
                 stepSet(items[i], 'now');
                 try {
-                    const response = await load(list[i], {cache: 'no-store'});
+                    const {response, text} = await load(list[i], {cache: 'no-store'});
                     if (response.type === 'opaqueredirect') {
                         failed++;
                         notes.push(fmt(T.redirect, list[i]));
@@ -324,7 +331,7 @@
                     }
                     if (!response.ok || !/html/i.test(response.headers.get('content-type') || '')) throw new Error('page');
                     const base = new URL(response.url);
-                    const html = (await response.text()).slice(0, 5000000);
+                    const html = text.slice(0, 5000000);
                     const page = path(base);
                     pages.push(page);
                     collect(new DOMParser().parseFromString(html, 'text/html'), base, page, add, ownCss);
@@ -337,14 +344,14 @@
                 }
             }
             current = null;
-            // Stylesheets of this site, and the stylesheets of this site they import, up to 20 files.
+            // Stylesheets of this site, and the stylesheets of this site they import, up to 100 files.
             const queue = Array.from(ownCss), seen = new Set(queue);
-            for (let i = 0; i < queue.length && i < 20 && !scanCtl.signal.aborted; i++) {
+            for (let i = 0; i < queue.length && i < 100 && !scanCtl.signal.aborted; i++) {
                 try {
-                    const response = await load(queue[i]);
+                    const {response, text} = await load(queue[i]);
                     if (!response.ok) continue; // Also skips stylesheets that redirect.
                     const base = new URL(response.url);
-                    cssUrls((await response.text()).slice(0, 2000000)).forEach(value => {
+                    cssUrls(text.slice(0, 2000000)).forEach(value => {
                         let url;
                         try { url = new URL(value, base); } catch (_) { return; }
                         if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
@@ -361,6 +368,12 @@
                 items.forEach(li => { if (/is-(wait|now)/.test(li.className)) stepSet(li, 'skip'); });
                 setBusy(false);
                 scanResult(T.stopped, []);
+                return;
+            }
+            if (!pages.length) {
+                // No page answered, for example during maintenance: the results of the previous scan stay.
+                setBusy(false);
+                scanResult(T.error, notes, 'error');
                 return;
             }
             progress.value = list.length;
@@ -746,11 +759,10 @@
         const checked = rows.filter(r => r.policy !== null).length;
         const fresh = rows.filter(r => r.new).length;
         const tiles = el('div', undefined, 'erinv-tiles');
-        tiles.append(
-            tile(rows.length, T.tileHosts, '', 'all'),
-            tile(open, T.tileOpen, open ? 'bad' : 'ok', open ? 'no' : ''),
-            tile(fresh, T.tileNew, 'new', fresh ? 'new' : '')
-        );
+        tiles.append(tile(rows.length, T.tileHosts, '', 'all'));
+        // Without a privacy policy page nothing was checked, so there is no number to show.
+        if (report.policy_url) tiles.append(tile(open, T.tileOpen, open ? 'bad' : 'ok', open ? 'no' : ''));
+        tiles.append(tile(fresh, T.tileNew, 'new', fresh ? 'new' : ''));
         const requests = rows.reduce((sum, r) => sum + (r.server ? r.server.count : 0), 0);
         tiles.append(tile(requests, fmt(T.tileReq, report.server_since), 'server', rows.some(r => r.server) ? 'server' : ''));
 
@@ -933,7 +945,7 @@
         renderFilters(rows);
         applyFilter();
         if (!rows.length) table.hidden = true;
-        copyBox.hidden = !rows.length;
+        copyBox.hidden = !rows.length || !report.policy_url;
         copyStatus.textContent = '';
         copyArea.hidden = true;
         summary.replaceChildren();
@@ -948,7 +960,7 @@
         }
         stale.hidden = !report.stale;
         stale.querySelector('p').textContent = report.stale || '';
-        if (!busy) status.replaceChildren(line(report.scanned ? fmt(T.last, report.scanned, report.pages.length) : T.never));
+        if (!busy) status.replaceChildren(line(report.scanned ? fmt(T.last, report.scanned, report.page_count) : T.never));
         const state = el('p', undefined, 'erinv-rec-line');
         const pill = el('span', undefined, 'erinv-rec ' + (report.recording ? 'erinv-rec-on' : 'erinv-rec-off'));
         pill.append(el('span', undefined, 'erinv-rec-dot'), el('span', report.recording ? T.recOn : T.recOff));
